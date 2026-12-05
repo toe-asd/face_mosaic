@@ -1,0 +1,24 @@
+# 虛擬環境（體積大、每台電腦不同，不要上傳）
+.venv/
+venv/
+env/
+
+# Python 快取
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Streamlit 本機設定
+.streamlit/secrets.toml
+
+# 處理後的輸出圖片（避免不小心上傳含個資的照片）
+*_mosaic.jpg
+*_mosaic.jpeg
+*_mosaic.png
+
+# 編輯器 / 作業系統產生的檔案
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

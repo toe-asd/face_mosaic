@@ -1,0 +1,6 @@
+# OpenCV 5.x removed CascadeClassifier and the bundled Haar models, so stay on 4.x
+opencv-python>=4.8,<5
+numpy>=1.24
+streamlit>=1.30
+# only needed to run the unit tests
+pytest>=7
