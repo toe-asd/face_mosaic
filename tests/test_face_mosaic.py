@@ -167,91 +167,9 @@ def test_invalid_mode():
         process_image(random_image(), 10, faces=[], mode="blur")
 
 
-# ---------------------------- QR Code / 條碼 / 手動區域 ---------------------------- #
+# ---------------------------- 手動區域 ---------------------------- #
 
-from face_mosaic import KIND_CODE, KIND_FACE, KIND_MANUAL, detect_codes  # noqa: E402
-
-_L = ["0001101", "0011001", "0010011", "0111101", "0100011",
-      "0110001", "0101111", "0111011", "0110111", "0001011"]
-_G = ["0100111", "0110011", "0011011", "0100001", "0011101",
-      "0111001", "0000101", "0010001", "0001001", "0010111"]
-_R = ["1110010", "1100110", "1101100", "1000010", "1011100",
-      "1001110", "1010000", "1000100", "1001000", "1110100"]
-_PARITY = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
-           "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"]
-
-
-def make_ean13(digits12="471234567890", module=3, height=120):
-    """產生 EAN-13 條碼圖片（BGR，白底黑條），用來測試條碼偵測。"""
-    d = [int(c) for c in digits12]
-    check = (10 - (sum(d[0::2]) + 3 * sum(d[1::2])) % 10) % 10
-    d.append(check)
-    bits = "101"
-    for i, ch in enumerate(d[1:7]):
-        bits += (_L if _PARITY[d[0]][i] == "L" else _G)[ch]
-    bits += "01010" + "".join(_R[c] for c in d[7:]) + "101"
-    row = np.array([0 if b == "1" else 255 for b in bits], np.uint8)
-    img = np.repeat(np.repeat(row[None, :], height, 0), module, 1)
-    img = cv2.copyMakeBorder(img, 20, 20, 30, 30, cv2.BORDER_CONSTANT, value=255)
-    return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-
-
-def make_qr(text="A123456789 0912-345-678", size=200):
-    qr = cv2.QRCodeEncoder.create().encode(text)
-    qr = cv2.resize(qr, (size, size), interpolation=cv2.INTER_NEAREST)
-    return cv2.cvtColor(qr, cv2.COLOR_GRAY2BGR)
-
-
-def scene_with_codes():
-    canvas = np.full((440, 960, 3), 230, np.uint8)
-    canvas[40:240, 40:240] = make_qr()
-    canvas[40:240, 300:500] = make_qr("https://example.com/ticket/9876")
-    bc = make_ean13()
-    canvas[260:260 + bc.shape[0], 560:560 + bc.shape[1]] = bc
-    return cv2.GaussianBlur(canvas, (3, 3), 0)  # 模擬相機拍攝的輕微模糊
-
-
-def _attack_variants(img):
-    """模擬攻擊者嘗試多種前處理（原圖、模糊、縮放）來解碼。"""
-    yield img
-    yield cv2.GaussianBlur(img, (3, 3), 0)
-    yield cv2.GaussianBlur(img, (7, 7), 0)
-    for scale in (0.5, 0.25):
-        yield cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-
-
-def qr_decodable(img):
-    for v in _attack_variants(img):
-        ok, texts, _, _ = cv2.QRCodeDetector().detectAndDecodeMulti(v)
-        if ok and any(t for t in texts):
-            return True
-    return False
-
-
-def barcode_decodable(img):
-    for v in _attack_variants(img):
-        ret = cv2.barcode.BarcodeDetector().detectAndDecodeMulti(v)
-        ok, infos = ret[0], ret[1]
-        if ok and any(i for i in infos):
-            return True
-    return False
-
-
-def test_detect_codes_finds_qr_and_barcode():
-    img = scene_with_codes()
-    assert qr_decodable(img) and barcode_decodable(img)  # 前提：原圖可被掃描
-    boxes = detect_codes(img)
-    assert len(boxes) == 3
-    assert detect_codes(np.full((200, 200, 3), 128, np.uint8)) == []
-
-
-@pytest.mark.parametrize("mode", ["mosaic", "secure", "solid"])
-def test_codes_unreadable_after_processing(mode):
-    img = scene_with_codes()
-    res = process_image(img, 2, faces=[], detect_codes_enabled=True, mode=mode)
-    assert len(res.codes) == 3
-    assert not qr_decodable(res.image)
-    assert not barcode_decodable(res.image)
+from face_mosaic import KIND_FACE, KIND_MANUAL  # noqa: E402
 
 
 def test_manual_regions_and_kinds():
@@ -263,4 +181,4 @@ def test_manual_regions_and_kinds():
     assert res.manual == [(100, 100, 50, 50), (190, 190, 30, 30)]
     assert not np.array_equal(res.image[100:150, 100:150], img[100:150, 100:150])
     assert np.array_equal(res.image[50:90, 50:90], img[50:90, 50:90])
-    assert res.face_count == 1 and res.codes == []
+    assert res.face_count == 1

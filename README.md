@@ -1,6 +1,6 @@
 # Automatic Face Mosaic Generator（自動人臉馬賽克產生器）
 
-使用 **Python + OpenCV + NumPy** 開發的隱私保護工具：自動偵測圖片中的**人臉**與 **QR Code／條碼**並套用馬賽克，
+使用 **Python + OpenCV + NumPy** 開發的隱私保護工具：自動偵測圖片中的**人臉**並套用馬賽克，
 也可以**手動指定**其他敏感區域（車牌、文件、名牌…）。只有被指定的區域會被處理，其餘部分維持原圖內容。
 
 提供兩種使用方式：
@@ -143,6 +143,7 @@ streamlit run app.py
 
 - 第一次執行時 Streamlit 可能會詢問 Email，直接按 **Enter** 略過即可。
 - 要關閉程式，回到 PowerShell 按 **Ctrl + C**。
+- 網頁左側導覽有兩個頁面：**🙈 人臉馬賽克**（本文件第四、五節）與 **🔐 加密與還原**（見 5.3 節）。
 
 ---
 
@@ -159,7 +160,7 @@ streamlit run app.py
    不確定時使用預設值即可。
 3. **（選用）加入手動區域**：如果圖片中有車牌、證件、文件、名牌等需要遮蔽的內容，
    展開「✏️ 手動遮蔽區域」輸入位置並加入。
-4. **按「✨ 偵測並套用馬賽克」**：系統會自動偵測人臉與 QR Code／條碼，連同手動區域一起處理，
+4. **按「✨ 偵測並套用馬賽克」**：系統會自動偵測人臉，連同手動區域一起處理，
    並左右並排顯示原圖與結果。
 5. **檢查結果**：
    - 對照左側原圖上的框線，**確認每一張臉、每一個敏感資訊都有被框到**。
@@ -209,7 +210,6 @@ streamlit run app.py
 
 | 設定 | 說明 |
 |---|---|
-| **自動偵測並遮蔽 QR Code／條碼** | 預設開啟。QR Code 與條碼常含網址、帳號、票券或訂單資訊。程式只找位置、不讀取內容；無論選哪種模式，條碼都會處理到無法被掃描。 |
 | **人臉範圍擴大（%）** | 0 ～ 50%，預設 10%。人臉偵測框通常只包含五官，適度擴大可以一併遮住額頭、下巴與耳朵。 |
 | **人臉偵測嚴格度（minNeighbors）** | 1 ～ 15，預設 5。**調低**：比較容易偵測到人臉，但可能把非人臉誤判為臉；**調高**：比較嚴格，但可能漏掉人臉。 |
 | **同時偵測側臉** | 預設開啟。除了正臉，也偵測朝向左右兩側的側臉。 |
@@ -253,7 +253,7 @@ streamlit run app.py
 
 #### ③ ✨ 偵測並套用馬賽克
 
-依目前的所有設定，執行「人臉偵測 → QR Code／條碼偵測 → 套用遮蔽」。
+依目前的所有設定，執行「人臉偵測 → 套用遮蔽」。
 只調整遮蔽參數（例如 Block Size）時會沿用之前的偵測結果，所以重新處理很快。
 
 #### ④ 原始圖片／處理結果（左右並排）
@@ -263,7 +263,6 @@ streamlit run app.py
   | 顏色 | 代號 | 意義 |
   |---|---|---|
   | 🟩 綠色 | F1、F2… | 自動偵測到的人臉 |
-  | 🟦 藍色 | Q1、Q2… | 自動偵測到的 QR Code／條碼 |
   | 🟥 紅色 | M1、M2… | 手動加入的區域 |
 
 - **右側：處理結果**，即最終會被下載的圖片。
@@ -284,6 +283,43 @@ streamlit run app.py
 - 選擇輸出格式：**PNG**（無損，檔案較大）或 **JPG**（檔案較小）。
 - 按「⬇️ 下載」，檔名為「原檔名_mosaic.png／jpg」。
 - 下載的圖片**不包含**原圖的 EXIF 資料（例如 GPS 位置、拍攝裝置）。
+
+### 5.3 🔐 加密與還原頁面
+
+> 🔐 **加密方式**：以 PBKDF2-HMAC-SHA256（200,000 次迭代、隨機 salt）從密碼推導 256-bit 金鑰，
+> 再用 **AES-256-GCM**（隨機 nonce）加密原臉。GCM 內建驗證標籤，密碼錯誤或圖片被修改都會驗證失敗。
+> 需要安裝 `cryptography` 套件（已列在 `requirements.txt`）。
+
+一般馬賽克無法還原；這個頁面示範「**可用密碼還原**」的馬賽克：原本的臉以密碼加密後，
+藏在馬賽克圖的像素最低位元（LSB）裡，外觀和一般馬賽克一樣。
+
+**🔒 加密分頁**
+
+1. 上傳圖片（JPG／PNG），輸入兩次密碼。
+2. 選項：
+   - **無損保存原臉**：勾選後可完全還原（PSNR = ∞），但資料較大；預設以 JPEG 品質 90 保存，還原後約 34–40 dB。
+   - **同時偵測側臉**。
+   - **自動決定馬賽克大小**：每張臉使用 max(16, 臉寬 ÷ 10)；取消勾選時改用下方的 Block Size。
+3. 按「🔒 加密」，畫面會顯示原圖（標出人臉）與加密後的圖，以及人臉數、LSB 位元數、藏入資料量、
+   與純馬賽克圖的 PSNR。
+4. 按「⬇️ 下載加密後的 PNG」。**只能以 PNG 原檔傳遞**，轉成 JPG、縮放、截圖或上傳到社群／通訊軟體後就無法還原。
+5. 展開「📊 報告用圖」可下載 `comparison.png`（比較圖）與 `cipher_analysis.png`（加密特性圖）。
+
+**🔓 還原分頁**
+
+1. 上傳加密後的 PNG，輸入密碼。
+2. （選用）上傳原始圖片，會計算每張臉的還原品質 PSNR。
+3. 按「🔓 還原」，顯示加密圖與還原結果，並可下載還原後的 PNG。
+
+| 錯誤訊息 | 原因 |
+|---|---|
+| 找不到藏入的資料 | 不是本工具加密的圖，或已被轉檔、縮放、重新壓縮 |
+| 驗證失敗：密碼錯誤，或圖片在加密後被修改過 | AES-GCM 驗證標籤不符，不會產生任何結果 |
+| 沒有偵測到人臉 | 換一張正臉較清楚的照片 |
+| 圖片容量不足 | 圖片太小；請改用較大的圖，或取消「無損保存原臉」 |
+| 這張圖是舊版（混沌加密）格式 | 改用 AES 之前加密的圖片無法再還原，請用原圖重新加密 |
+
+命令列版本請使用 `python crypt_cli.py encrypt …`／`python crypt_cli.py decrypt …`。
 
 ---
 
@@ -317,7 +353,6 @@ python cli.py photo.jpg --region 570,505,280,50 --region 40,40,120,60
 | `-p, --padding` | 人臉框擴大比例（0.1 = 10%） | 0.1 |
 | `-n, --min-neighbors` | 人臉偵測嚴格度 | 5 |
 | `--no-profile` | 不偵測側臉 | — |
-| `--no-codes` | 不偵測 QR Code／條碼 | — |
 | `-r, --region X,Y,W,H` | 手動遮蔽區域，可重複指定 | — |
 
 結束代碼：`0` 成功、`1` 發生錯誤、`2` 沒有任何需要遮蔽的區域（未輸出檔案）。
@@ -346,14 +381,19 @@ python cli.py photo.jpg --region 570,505,280,50 --region 40,40,120,60
 ```
 face_mosaic/
 ├── face_mosaic.py          # 核心模組：所有影像處理邏輯（不依賴任何介面）
-├── app.py                  # Streamlit 網頁介面
-├── cli.py                  # 命令列介面
+├── app.py                  # Streamlit 網頁入口（頁面導覽）
+├── ui/
+│   ├── mosaic_page.py      # 網頁：🙈 人臉馬賽克
+│   └── crypt_page.py       # 網頁：🔐 加密與還原
+├── cli.py                  # 命令列介面（馬賽克）
+├── face_crypt/             # 加密與還原套件（AES-256-GCM + LSB 隱寫）
+├── crypt_cli.py            # 命令列介面（加密／還原）
 ├── requirements.txt        # 套件清單
 ├── docs/screenshot_ui.png  # 介面截圖
-└── tests/test_face_mosaic.py  # 單元測試
+└── tests/                # 單元測試（test_face_mosaic.py、test_face_crypt.py）
 ```
 
-採用**分層設計**：`app.py` 與 `cli.py` 只負責與使用者互動，所有影像處理都呼叫 `face_mosaic.py`。
+採用**分層設計**：`ui/` 的網頁與 `cli.py`、`crypt_cli.py` 只負責與使用者互動，影像處理都呼叫 `face_mosaic.py`，加密與還原則呼叫 `face_crypt/`（它也重用 `face_mosaic.py` 的人臉偵測與馬賽克）。
 
 ### 核心函式（`face_mosaic.py`）
 
@@ -361,8 +401,7 @@ face_mosaic/
 |---|---|
 | `detect_faces(image)` | 使用 OpenCV Haar Cascade（正臉＋側臉）偵測人臉，回傳 Bounding Boxes `[(x, y, w, h), ...]` |
 | `apply_mosaic(image, face_bbox, block_size)` | 將指定區域切成 Block，以 NumPy 計算每個 Block 的平均 RGB 並填滿，產生馬賽克 |
-| `process_image(image, block_size)` | 整合偵測與遮蔽，處理圖片中所有人臉（以及條碼、手動區域），回傳 `ProcessResult` |
-| `detect_codes(image)` | 偵測 QR Code 與一維條碼的位置（不解碼） |
+| `process_image(image, block_size)` | 整合偵測與遮蔽，處理圖片中所有人臉（以及手動區域），回傳 `ProcessResult` |
 | `apply_solid_fill(image, bbox)` | 以純色覆蓋區域 |
 | `secure_block_size(bbox, block_size, max_blocks)` | 依區域大小計算安全的方塊大小 |
 | `load_image` / `load_image_from_bytes` | 讀取圖片並檢查格式（支援中文路徑） |
@@ -373,7 +412,6 @@ face_mosaic/
 ```
 讀取圖片（BGR）
   → detect_faces：灰階 → 直方圖等化 → Haar 正臉／側臉偵測 → 合併重疊框
-  → detect_codes：QR Code／條碼偵測（多尺度）
   → 加入手動區域
   → 對每個區域：擷取區域 → BGR 轉 RGB → 切成 Block → 計算平均色 → 填滿 → 轉回 BGR 放回
   → 輸出結果（非指定區域的像素完全不變）
@@ -388,9 +426,8 @@ image = load_image("group.jpg")              # 讀取圖片（BGR ndarray）
 faces = detect_faces(image)                  # [(x, y, w, h), ...]
 one   = apply_mosaic(image, faces[0], 15)    # 只處理第一張臉
 res   = process_image(image, block_size=15, mode="secure",
-                      detect_codes_enabled=True,
                       manual_regions=[(570, 505, 280, 50)])
-print(res.face_count, res.faces, res.codes, res.manual)
+print(res.face_count, res.faces, res.manual)
 save_image(res.image, "group_mosaic.png")
 ```
 
@@ -419,8 +456,7 @@ save_image(res.image, "group_mosaic.png")
 | 項目 | 處理方式 |
 |---|---|
 | 人臉 | 自動偵測（Haar Cascade 正臉＋側臉） |
-| QR Code／一維條碼 | 自動偵測（`cv2.QRCodeDetector`、`cv2.QRCodeDetectorAruco`、`cv2.barcode.BarcodeDetector`），處理後確保無法被掃描 |
-| 車牌、證件、文件、名牌、螢幕、地址等文字 | 手動遮蔽區域 |
+| 車牌、證件、文件、名牌、螢幕、地址、QR Code／條碼 | 手動遮蔽區域 |
 | 漏偵測的人臉 | 手動遮蔽區域 |
 | 誤判為人臉的區域 | 排除誤判的人臉 |
 | EXIF（GPS、拍攝裝置等） | 輸出時重新編碼，自動移除 |
@@ -439,6 +475,5 @@ save_image(res.image, "group_mosaic.png")
   很小或光線很暗的臉可能偵測不到；背景複雜時可能誤判。可用偵測嚴格度、手動區域與排除誤判功能補救。
   若需要更高準確率，可評估改用 OpenCV 的 DNN 偵測器（`cv2.FaceDetectorYN`／YuNet），只需替換
   `detect_faces()`，其他程式不用修改。
-- **條碼偵測**對尺寸較敏感，極細長的條碼可能漏抓，請用手動區域補上。
 - **文字類敏感資訊**（身分證字號、電話、地址）目前無法自動偵測，需要 OCR 技術，請使用手動區域。
 - OpenCV 內建的車牌模型是以俄羅斯車牌訓練，台灣車牌效果差，因此未採用；車牌請使用手動區域。

@@ -44,7 +44,6 @@ def main() -> int:
                         help="secure 模式：臉的長邊最多切成幾格（預設 6）")
     parser.add_argument("--noise", type=float, default=12.0,
                         help="secure 模式：每個 Block 的隨機雜訊強度（預設 12）")
-    parser.add_argument("--no-codes", action="store_true", help="不偵測 QR Code／條碼")
     parser.add_argument("-r", "--region", type=parse_region, action="append", default=[],
                         metavar="X,Y,W,H", help="手動遮蔽區域，可重複指定多次")
     args = parser.parse_args()
@@ -63,7 +62,7 @@ def main() -> int:
             image, args.block_size, padding=args.padding,
             min_neighbors=args.min_neighbors, detect_profile=not args.no_profile,
             mode=args.mode, max_blocks=args.max_blocks, noise=args.noise,
-            detect_codes_enabled=not args.no_codes, manual_regions=args.region,
+            manual_regions=args.region,
         )
         if result.face_count == 0:
             print("⚠️  沒有偵測到任何人臉。")

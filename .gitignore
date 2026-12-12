@@ -22,3 +22,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# face_crypt 報告圖（comparison.png 含未遮蔽的原圖）
+comparison.png
+cipher_analysis.png

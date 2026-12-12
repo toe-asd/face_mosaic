@@ -9,7 +9,6 @@ face_mosaic.py — Automatic Face Mosaic Generator 的核心影像處理模組�
 - detect_faces(image)                         -> 偵測人臉，回傳 Bounding Boxes
 - apply_mosaic(image, face_bbox, block_size)  -> 對單一人臉區域套用馬賽克
 - process_image(image, block_size)            -> 整合偵測與馬賽克，處理整張圖片
-- detect_codes(image)                         -> 偵測 QR Code / 一維條碼
   （process_image 也可透過 manual_regions 參數遮蔽使用者手動指定的區域）
 
 隱私保護模式（process_image 的 mode 參數）
@@ -71,16 +70,15 @@ class UnsupportedFormatError(FaceMosaicError):
 
 # 遮蔽區域的來源種類
 KIND_FACE = "face"       # 自動偵測的人臉
-KIND_CODE = "code"       # 自動偵測的 QR Code / 條碼
 KIND_MANUAL = "manual"   # 使用者手動指定的區域
-KIND_LABELS = {KIND_FACE: "人臉", KIND_CODE: "QR Code／條碼", KIND_MANUAL: "手動區域"}
+KIND_LABELS = {KIND_FACE: "人臉", KIND_MANUAL: "手動區域"}
 
 
 @dataclass
 class Region:
     """一個被遮蔽的區域。"""
 
-    kind: str          # KIND_FACE / KIND_CODE / KIND_MANUAL
+    kind: str          # KIND_FACE / KIND_MANUAL
     bbox: BBox         # 偵測（或使用者輸入）的原始框 (x, y, w, h)
     block_size: int    # 實際使用的 Block Size；純色遮蔽為 0
 
@@ -104,10 +102,6 @@ class ProcessResult:
     def block_sizes(self) -> List[int]:
         """每張人臉實際使用的 Block Size（順序與 faces 相同）。"""
         return [r.block_size for r in self._of(KIND_FACE)]
-
-    @property
-    def codes(self) -> List[BBox]:
-        return [r.bbox for r in self._of(KIND_CODE)]
 
     @property
     def manual(self) -> List[BBox]:
@@ -299,109 +293,6 @@ def detect_faces(
 
 
 # --------------------------------------------------------------------------- #
-# QR Code / 條碼偵測
-# --------------------------------------------------------------------------- #
-
-def _quads_to_boxes(points, image_shape, padding: float) -> List[BBox]:
-    """把偵測器回傳的四邊形頂點轉成外接矩形，並向外擴大 padding 比例。"""
-    boxes: List[BBox] = []
-    if points is None:
-        return boxes
-    for quad in np.asarray(points, dtype=np.float32).reshape(-1, 4, 2):
-        x, y, w, h = cv2.boundingRect(quad)
-        if w > 0 and h > 0:
-            boxes.append(expand_bbox((x, y, w, h), padding, image_shape))
-    return boxes
-
-
-def detect_codes(image: np.ndarray, padding: float = 0.08) -> List[BBox]:
-    """偵測圖片中的 QR Code 與一維條碼，回傳外接框 [(x, y, w, h), ...]。
-
-    使用 OpenCV 內建偵測器（不需額外模型）：
-      - cv2.QRCodeDetector / cv2.QRCodeDetectorAruco：QR Code（支援多個）
-      - cv2.barcode.BarcodeDetector：EAN-13、EAN-8、UPC-A、UPC-E 等一維條碼
-
-    只做「定位」，**不解碼、不保存條碼內容**，避免程式本身接觸敏感資訊。
-    padding 預設向外擴大 8%，確保靜區 (quiet zone) 與邊緣模組也被覆蓋。
-    """
-    if image is None or not isinstance(image, np.ndarray) or image.size == 0:
-        raise ImageLoadError("輸入的圖片無效。")
-
-    boxes: List[BBox] = []
-    detectors = [cv2.QRCodeDetector()]
-    if hasattr(cv2, "QRCodeDetectorAruco"):
-        detectors.append(cv2.QRCodeDetectorAruco())  # 對傾斜、部分遮擋較穩定
-    for det in detectors:
-        try:
-            ok, pts = det.detectMulti(image)
-            if ok:
-                boxes += _quads_to_boxes(pts, image.shape, padding)
-        except cv2.error:
-            pass  # 個別偵測器失敗不影響其他偵測器
-
-    if hasattr(cv2, "barcode"):
-        boxes += _detect_barcodes(image, padding)
-
-    return _union_overlapping(boxes)
-
-
-def _detect_barcodes(image: np.ndarray, padding: float) -> List[BBox]:
-    """一維條碼偵測（多尺度）。
-
-    cv2.barcode 的定位器對條碼大小很敏感：太大或邊緣太銳利時容易漏偵測。
-    因此在多個縮放比例（影像金字塔）與輕微模糊的版本上各偵測一次，再把座標換算回原圖。
-    """
-    detector = cv2.barcode.BarcodeDetector()
-    img_h, img_w = image.shape[:2]
-    scales = [1.0, 0.5, 0.25]
-    if max(img_h, img_w) <= 2000:
-        scales.append(2.0)  # 細條碼放大後較容易定位
-    boxes: List[BBox] = []
-    for scale in scales:
-        if scale == 1.0:
-            scaled = image
-        else:
-            interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
-            scaled = cv2.resize(image, None, fx=scale, fy=scale, interpolation=interp)
-        if min(scaled.shape[:2]) < 32:
-            continue
-        for src in (scaled, cv2.GaussianBlur(scaled, (3, 3), 0)):
-            try:
-                ok, pts = detector.detect(src)
-            except cv2.error:
-                continue
-            if ok and pts is not None:
-                boxes += _quads_to_boxes(np.asarray(pts, np.float32) / scale, image.shape, padding)
-    return boxes
-
-
-def _union_overlapping(boxes: Sequence[BBox]) -> List[BBox]:
-    """把所有互相重疊的框合併成外接大框。
-
-    同一個條碼可能在不同尺度被偵測成好幾段；遮蔽時寧可多遮，不可少遮，所以取聯集。
-    """
-    merged = [list(b) for b in boxes]
-    changed = True
-    while changed:
-        changed = False
-        for i in range(len(merged)):
-            for j in range(i + 1, len(merged)):
-                a, b = merged[i], merged[j]
-                if (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
-                        and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]):
-                    x1, y1 = min(a[0], b[0]), min(a[1], b[1])
-                    x2 = max(a[0] + a[2], b[0] + b[2])
-                    y2 = max(a[1] + a[3], b[1] + b[3])
-                    merged[i] = [x1, y1, x2 - x1, y2 - y1]
-                    del merged[j]
-                    changed = True
-                    break
-            if changed:
-                break
-    return sorted((tuple(int(v) for v in b) for b in merged), key=lambda b: (b[1], b[0]))
-
-
-# --------------------------------------------------------------------------- #
 # 馬賽克處理
 # --------------------------------------------------------------------------- #
 
@@ -537,15 +428,14 @@ def secure_block_size(face_bbox: BBox, block_size: int, max_blocks: int) -> int:
 
 def _obscure(image: np.ndarray, bbox: BBox, mode: str, block_size: int, max_blocks: int,
              noise: float, fill_color: Tuple[int, int, int],
-             rng: np.random.Generator | None, force_secure_size: bool = False):
+             rng: np.random.Generator | None):
     """依模式遮蔽單一區域，回傳 (新圖片, 實際使用的 Block Size)。"""
     if mode == MODE_SOLID:
         return apply_solid_fill(image, bbox, fill_color), 0
     if mode == MODE_SECURE:
         size = secure_block_size(bbox, block_size, max_blocks)
         return apply_mosaic(image, bbox, size, noise=noise, random_offset=True, rng=rng), size
-    size = secure_block_size(bbox, block_size, max_blocks) if force_secure_size else int(block_size)
-    return apply_mosaic(image, bbox, size), size
+    return apply_mosaic(image, bbox, int(block_size)), int(block_size)
 
 
 def process_image(
@@ -558,12 +448,10 @@ def process_image(
     noise: float = 12.0,
     fill_color: Tuple[int, int, int] = (0, 0, 0),
     rng: np.random.Generator | None = None,
-    detect_codes_enabled: bool = False,
-    codes: Sequence[BBox] | None = None,
     manual_regions: Sequence[BBox] = (),
     **detect_kwargs,
 ) -> ProcessResult:
-    """整合偵測與遮蔽：對所有人臉（以及選擇性的 QR Code／條碼、手動區域）套用馬賽克。
+    """整合偵測與遮蔽：對所有人臉（以及使用者手動指定的區域）套用馬賽克。
 
     Parameters
     ----------
@@ -586,10 +474,6 @@ def process_image(
         "secure" 模式下每個 Block 的雜訊強度（標準差，0–255 色階）。
     fill_color : (B, G, R)
         "solid" 模式的填色。
-    detect_codes_enabled : bool
-        是否自動偵測並遮蔽 QR Code／條碼。
-    codes : list of BBox, optional
-        已知的條碼位置；若提供則跳過條碼偵測。
     manual_regions : list of BBox
         使用者手動指定要遮蔽的區域（車牌、文件、名牌、漏偵測的臉…）。
     **detect_kwargs
@@ -599,15 +483,13 @@ def process_image(
     -------
     ProcessResult
         .image：處理後的圖片；.regions：所有遮蔽區域（含種類與實際 Block Size）；
-        .faces / .codes / .manual：各類區域的框；.block_sizes：每張臉的 Block Size。
+        .faces / .manual：各類區域的框；.block_sizes：每張臉的 Block Size。
         沒有任何區域時，.image 為原圖的副本。
     """
     if mode not in MODES:
         raise ValueError(f"未知的處理模式：{mode}（可用：{', '.join(MODES)}）")
     if faces is None:
         faces = detect_faces(image, **detect_kwargs)
-    if codes is None:
-        codes = detect_codes(image) if detect_codes_enabled else []
     if mode == MODE_SECURE and rng is None:
         rng = np.random.default_rng()
 
@@ -615,8 +497,6 @@ def process_image(
     for bbox in faces:
         target = expand_bbox(bbox, padding, image.shape) if padding > 0 else bbox
         jobs.append((KIND_FACE, tuple(bbox), target))
-    for bbox in codes:
-        jobs.append((KIND_CODE, tuple(bbox), bbox))
     for bbox in manual_regions:
         x1, y1, x2, y2 = _clip_bbox(bbox, image.shape)
         if x2 > x1 and y2 > y1:  # 忽略無效或完全在圖片外的手動區域
@@ -625,17 +505,15 @@ def process_image(
     result = image.copy()
     regions: List[Region] = []
     for kind, original, target in jobs:
-        # 條碼即使在標準模式也強制使用足夠大的 Block，確保馬賽克後無法被掃描
-        result, size = _obscure(result, target, mode, block_size, max_blocks, noise,
-                                fill_color, rng, force_secure_size=(kind == KIND_CODE))
+        result, size = _obscure(result, target, mode, block_size, max_blocks, noise, fill_color, rng)
         regions.append(Region(kind=kind, bbox=original, block_size=size))
 
     return ProcessResult(image=result, regions=regions, mode=mode)
 
 
-# 預覽框顏色 (BGR)：人臉綠、條碼藍、手動紅
-BOX_COLORS = {KIND_FACE: (0, 200, 0), KIND_CODE: (255, 120, 0), KIND_MANUAL: (0, 0, 255)}
-_BOX_PREFIX = {KIND_FACE: "F", KIND_CODE: "Q", KIND_MANUAL: "M"}
+# 預覽框顏色 (BGR)：人臉綠、手動紅
+BOX_COLORS = {KIND_FACE: (0, 200, 0), KIND_MANUAL: (0, 0, 255)}
+_BOX_PREFIX = {KIND_FACE: "F", KIND_MANUAL: "M"}
 
 
 def draw_face_boxes(image: np.ndarray, faces: Sequence[BBox],
@@ -651,9 +529,9 @@ def draw_face_boxes(image: np.ndarray, faces: Sequence[BBox],
 
 
 def draw_regions(image: np.ndarray, boxes_by_kind: dict) -> np.ndarray:
-    """依種類以不同顏色畫出多組框：{KIND_FACE: [...], KIND_CODE: [...], KIND_MANUAL: [...]}。
+    """依種類以不同顏色畫出多組框：{KIND_FACE: [...], KIND_MANUAL: [...]}。
 
-    編號前綴：F = 人臉、Q = QR Code／條碼、M = 手動區域。
+    編號前綴：F = 人臉、M = 手動區域。
     """
     canvas = image
     for kind, boxes in boxes_by_kind.items():

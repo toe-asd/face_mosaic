@@ -2,5 +2,7 @@
 opencv-python>=4.8,<5
 numpy>=1.24
 streamlit>=1.30
+# AES-256-GCM for the face encryption feature
+cryptography>=41
 # only needed to run the unit tests
 pytest>=7
