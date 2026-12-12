@@ -1,14 +1,18 @@
 # Automatic Face Mosaic Generator（自動人臉馬賽克產生器）
 
-使用 **Python + OpenCV + NumPy** 開發的隱私保護工具：自動偵測圖片中的**人臉**並套用馬賽克，
-也可以**手動指定**其他敏感區域（車牌、文件、名牌…）。只有被指定的區域會被處理，其餘部分維持原圖內容。
+使用 **Python + OpenCV + NumPy** 開發的隱私保護工具，提供兩項功能：
 
-提供兩種使用方式：
+| 功能 | 說明 | 可以還原嗎？ |
+|---|---|---|
+| 🙈 **人臉馬賽克** | 自動偵測圖片中的**人臉**並套用馬賽克，也可以**手動指定**其他敏感區域（車牌、文件、名牌…）。只有被指定的區域會被處理，其餘部分維持原圖內容。 | ❌ 不可還原 |
+| 🔐 **加密與還原** | 一樣把臉打上馬賽克，但原本的臉會以 **AES-256-GCM** 加密後藏進圖片（LSB 隱寫）。外觀和一般馬賽克相同，**知道密碼的人**可以把臉還原。 | ✅ 用密碼還原 |
+
+兩項功能都提供兩種使用方式：
 
 - **網頁介面**（Streamlit）：上傳圖片、調整參數、並排比較、下載結果，適合一般使用。
 - **命令列**（CLI）：一行指令處理圖片，適合批次處理。
 
-![網頁介面](docs/screenshot_ui.png)
+![網頁介面：人臉馬賽克](docs/screenshot_ui.png)
 
 ---
 
@@ -18,12 +22,13 @@
 2. [安裝步驟](#二安裝步驟)
 3. [啟動程式](#三啟動程式)
 4. [使用流程](#四使用流程)
-5. [介面功能說明](#五介面功能說明)
-6. [命令列使用方式](#六命令列使用方式)
-7. [常見問題](#七常見問題)
-8. [專案結構與程式架構](#八專案結構與程式架構)
-9. [隱私保護說明](#九隱私保護說明)
-10. [已知限制](#十已知限制)
+5. [介面功能說明（人臉馬賽克）](#五介面功能說明人臉馬賽克)
+6. [加密與還原](#六加密與還原)
+7. [命令列使用方式](#七命令列使用方式)
+8. [常見問題](#八常見問題)
+9. [專案結構與程式架構](#九專案結構與程式架構)
+10. [隱私保護說明](#十隱私保護說明)
+11. [已知限制](#十一已知限制)
 
 ---
 
@@ -33,7 +38,7 @@
 |---|---|
 | 作業系統 | Windows 10/11、macOS、Linux |
 | Python | **3.9 ～ 3.13**（建議 3.10 或 3.11）。太新的版本（例如 3.15）部分套件可能尚未支援 |
-| 主要套件 | `opencv-python`（**4.x 版**）、`numpy`、`streamlit` |
+| 主要套件 | `opencv-python`（**4.x 版**）、`numpy`、`streamlit`、`cryptography`（加密與還原功能） |
 | 瀏覽器 | Chrome、Edge、Firefox 等任一現代瀏覽器 |
 
 > ⚠️ **OpenCV 必須是 4.x 版。** OpenCV 5 移除了本專案用來偵測人臉的 `cv2.CascadeClassifier` 與內建的
@@ -109,13 +114,15 @@ python -m pip install --upgrade pip
 ```
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+> 💡 使用 `python -m pip` 而不是 `pip`，可以確保套件裝進目前啟用的 `.venv`。
 
 ### 步驟 6：確認安裝成功
 
 ```bash
-python -c "import cv2, numpy, streamlit; print('OpenCV', cv2.__version__)"
+python -c "import cv2, numpy, streamlit, cryptography; print('OpenCV', cv2.__version__)"
 ```
 
 顯示 `OpenCV 4.x.x` 即代表安裝完成。也可以執行單元測試確認功能正常：
@@ -124,7 +131,7 @@ python -c "import cv2, numpy, streamlit; print('OpenCV', cv2.__version__)"
 python -m pytest -q
 ```
 
-全部顯示 `passed` 即可。
+顯示 `33 passed, 1 skipped` 即代表正常（略過的那一項需要真人照片，見[第九節](#九專案結構與程式架構)的「測試」）。
 
 > 💡 之後每次重新開啟 PowerShell 使用本程式，只需要做**步驟 1 與步驟 4**（進入資料夾、啟用虛擬環境），
 > 不需要重新安裝。
@@ -136,18 +143,22 @@ python -m pytest -q
 在已啟用虛擬環境 `(.venv)` 的狀態下執行：
 
 ```bash
-streamlit run app.py
+python -m streamlit run app.py
 ```
+
+（也可以直接打 `streamlit run app.py`；用 `python -m` 可以確保使用的是 `.venv` 裡的 Streamlit。）
 
 瀏覽器會自動開啟 <http://localhost:8501>。如果沒有自動開啟，請手動在瀏覽器輸入這個網址。
 
 - 第一次執行時 Streamlit 可能會詢問 Email，直接按 **Enter** 略過即可。
 - 要關閉程式，回到 PowerShell 按 **Ctrl + C**。
-- 網頁左側導覽有兩個頁面：**🙈 人臉馬賽克**（本文件第四、五節）與 **🔐 加密與還原**（見 5.3 節）。
+- 網頁左側導覽有兩個頁面：**🙈 人臉馬賽克**（見第四、五節）與 **🔐 加密與還原**（見第六節）。
 
 ---
 
 ## 四、使用流程
+
+以下是 **🙈 人臉馬賽克** 頁面的使用流程；加密與還原請見[第六節](#六加密與還原)。
 
 ```
 ① 上傳圖片 → ② 設定參數 → ③（選用）加入手動區域 → ④ 偵測並套用馬賽克
@@ -171,7 +182,7 @@ streamlit run app.py
 
 ---
 
-## 五、介面功能說明
+## 五、介面功能說明（人臉馬賽克）
 
 介面分為**左側側邊欄**（參數設定）與**右側主畫面**（上傳、預覽、結果、下載）。
 
@@ -284,48 +295,94 @@ streamlit run app.py
 - 按「⬇️ 下載」，檔名為「原檔名_mosaic.png／jpg」。
 - 下載的圖片**不包含**原圖的 EXIF 資料（例如 GPS 位置、拍攝裝置）。
 
-### 5.3 🔐 加密與還原頁面
+---
 
-> 🔐 **加密方式**：以 PBKDF2-HMAC-SHA256（200,000 次迭代、隨機 salt）從密碼推導 256-bit 金鑰，
-> 再用 **AES-256-GCM**（隨機 nonce）加密原臉。GCM 內建驗證標籤，密碼錯誤或圖片被修改都會驗證失敗。
-> 需要安裝 `cryptography` 套件（已列在 `requirements.txt`）。
+## 六、加密與還原
 
-一般馬賽克無法還原；這個頁面示範「**可用密碼還原**」的馬賽克：原本的臉以密碼加密後，
-藏在馬賽克圖的像素最低位元（LSB）裡，外觀和一般馬賽克一樣。
+一般馬賽克會把臉的資訊直接丟掉，無法還原。這個功能做的是「**可以用密碼還原的馬賽克**」：
+圖片看起來和一般馬賽克一樣，但原本的臉已經加密後藏在圖片裡，只有知道密碼的人能把臉還原。
+
+![網頁介面：加密與還原](docs/screenshot_crypt.png)
+
+### 6.1 運作原理
+
+```
+加密：
+  原圖 → 偵測人臉 ─┬─→ 擷取原臉 → 壓縮（JPEG 90 或 PNG 無損）→ AES-256-GCM 加密 ─┐
+                   └─→ 臉部打馬賽克 ───────────────────────────────────────────────┴→ LSB 藏入 → PNG
+
+還原：
+  PNG → 讀出 LSB → 用密碼推導金鑰 → AES-GCM 驗證並解密（失敗就停止）→ 解壓縮 → 原臉貼回
+```
+
+| 步驟 | 技術 | 說明 |
+|---|---|---|
+| 金鑰推導 | **PBKDF2-HMAC-SHA256** | 200,000 次迭代、每次隨機的 16 bytes salt，從密碼推導 256-bit 金鑰，增加暴力猜密碼的成本 |
+| 加密 | **AES-256-GCM** | 每次隨機的 12 bytes nonce；密文後附 16 bytes 驗證標籤，密碼錯誤或資料被改都會驗證失敗 |
+| 防竄改 | GCM 的 AAD（附加驗證資料） | 人臉座標、salt、nonce 等表頭不加密，但一起驗證；被修改也會驗證失敗 |
+| 藏入圖片 | **LSB 隱寫** | 把資料寫進每個像素 R、G、B 的最低 1 位元（不夠時用 2 位元），肉眼看不出差異（PSNR 約 58 dB） |
+
+藏入資料的格式（`face_crypt/container.py`）：
+
+```
+FENC（4）| 版本 = 3（1）| 人臉數 n（1）| n × [x, y, w, h（各 2）+ 長度（4）]
+| salt（16）| nonce（12）| 密文長度（4）| 密文 + GCM 驗證標籤（16）
+```
+
+### 6.2 網頁使用方式
+
+在網頁左側點選 **🔐 加密與還原**。
 
 **🔒 加密分頁**
 
-1. 上傳圖片（JPG／PNG），輸入兩次密碼。
+1. 上傳圖片（JPG／PNG），輸入兩次密碼（建議 8 個字元以上）。
 2. 選項：
-   - **無損保存原臉**：勾選後可完全還原（PSNR = ∞），但資料較大；預設以 JPEG 品質 90 保存，還原後約 34–40 dB。
-   - **同時偵測側臉**。
-   - **自動決定馬賽克大小**：每張臉使用 max(16, 臉寬 ÷ 10)；取消勾選時改用下方的 Block Size。
-3. 按「🔒 加密」，畫面會顯示原圖（標出人臉）與加密後的圖，以及人臉數、LSB 位元數、藏入資料量、
-   與純馬賽克圖的 PSNR。
-4. 按「⬇️ 下載加密後的 PNG」。**只能以 PNG 原檔傳遞**，轉成 JPG、縮放、截圖或上傳到社群／通訊軟體後就無法還原。
-5. 展開「📊 報告用圖」可下載 `comparison.png`（比較圖）與 `cipher_analysis.png`（加密特性圖）。
+
+   | 選項 | 說明 |
+   |---|---|
+   | **無損保存原臉（PNG）** | 預設關閉：原臉以 JPEG 品質 90 保存，還原後與原圖有些微差異（PSNR 約 34 dB 以上，肉眼很難分辨）。勾選後可完全還原（PSNR = ∞），但資料較大，小圖可能容量不足。 |
+   | **同時偵測側臉** | 預設開啟。 |
+   | **自動決定馬賽克大小** | 預設開啟：每張臉使用 max(16, 臉寬 ÷ 10) 像素的方塊；取消勾選時改用下方的 Block Size。 |
+
+3. 按「🔒 加密」，畫面會並排顯示原圖（標出人臉）與加密後的圖，並列出人臉數、LSB 位元數、
+   藏入資料量（佔容量比例）、與純馬賽克圖的 PSNR。
+4. 按「⬇️ 下載加密後的 PNG」，檔名為「原檔名_encrypted.png」。
+5. （選用）展開「📊 報告用圖」可下載：
+   - `comparison.png`：原圖｜加密後｜加密圖與純馬賽克圖的差異 × 50。
+   - `cipher_analysis.png`：明文／密文的位元組分布，以及密碼只差一個字元時兩份密文的差異（約 99.6% 不同）。
 
 **🔓 還原分頁**
 
 1. 上傳加密後的 PNG，輸入密碼。
 2. （選用）上傳原始圖片，會計算每張臉的還原品質 PSNR。
-3. 按「🔓 還原」，顯示加密圖與還原結果，並可下載還原後的 PNG。
+3. 按「🔓 還原」，並排顯示加密圖與還原結果。
+4. 按「⬇️ 下載還原後的 PNG」，檔名為「原檔名_restored.png」。
 
-| 錯誤訊息 | 原因 |
+### 6.3 錯誤訊息
+
+| 訊息 | 原因與處理 |
 |---|---|
-| 找不到藏入的資料 | 不是本工具加密的圖，或已被轉檔、縮放、重新壓縮 |
-| 驗證失敗：密碼錯誤，或圖片在加密後被修改過 | AES-GCM 驗證標籤不符，不會產生任何結果 |
-| 沒有偵測到人臉 | 換一張正臉較清楚的照片 |
-| 圖片容量不足 | 圖片太小；請改用較大的圖，或取消「無損保存原臉」 |
-| 這張圖是舊版（混沌加密）格式 | 改用 AES 之前加密的圖片無法再還原，請用原圖重新加密 |
+| 驗證失敗：密碼錯誤，或圖片在加密後被修改過 | 確認密碼（含大小寫、空白）。密碼正確仍失敗，代表圖片被改過。不會產生任何結果。 |
+| 找不到藏入的資料 | 不是本工具加密的圖，或已被轉檔、縮放、截圖、重新壓縮。 |
+| 這張圖是舊版（混沌加密）格式 | 改用 AES-256-GCM 之前加密的圖片無法再還原，請用原圖重新加密。 |
+| 沒有偵測到人臉 | 換一張正臉較清楚的照片。 |
+| 圖片容量不足 | 圖片太小；請改用較大的圖，或取消「無損保存原臉」。 |
 
-命令列版本請使用 `python crypt_cli.py encrypt …`／`python crypt_cli.py decrypt …`。
+### 6.4 使用時請注意
+
+- **只能用 PNG 原檔傳遞。** 資料藏在像素的最低位元，轉成 JPG、縮放、截圖，或上傳到 LINE、Messenger、IG、FB
+  等會重新壓縮的平台後，就無法還原。要傳給別人時，請用 Google Drive、Email 附件或隨身碟傳送原檔。
+- **忘記密碼就無法還原**，工具沒有任何備份或重設機制。
+- 密碼請用其他管道交給需要還原的人，不要和圖片放在一起。
+- 本工具只能還原**它自己加密的圖片**；一般的馬賽克圖（包括網路上的圖）沒有藏入任何資料，無法還原。
 
 ---
 
-## 六、命令列使用方式
+## 七、命令列使用方式
 
-不開瀏覽器，直接用指令處理圖片（同樣需要先啟用虛擬環境）：
+不開瀏覽器，直接用指令處理圖片（同樣需要先啟用虛擬環境）。
+
+### 7.1 人臉馬賽克（`cli.py`）
 
 ```bash
 python cli.py photo.jpg
@@ -357,9 +414,42 @@ python cli.py photo.jpg --region 570,505,280,50 --region 40,40,120,60
 
 結束代碼：`0` 成功、`1` 發生錯誤、`2` 沒有任何需要遮蔽的區域（未輸出檔案）。
 
+### 7.2 加密與還原（`crypt_cli.py`）
+
+加密（輸出必須是 `.png`）：
+
+```bash
+python crypt_cli.py encrypt -i photo.jpg -o photo_encrypted.png
+```
+
+還原：
+
+```bash
+python crypt_cli.py decrypt -i photo_encrypted.png -o photo_restored.png
+```
+
+省略 `-p` 時，程式會以不顯示字元的方式詢問密碼，避免密碼留在指令紀錄裡。
+加密時預設會在輸出資料夾另外產生 `comparison.png` 與 `cipher_analysis.png` 兩張報告用圖。
+
+| 子指令 | 參數 | 說明 |
+|---|---|---|
+| `encrypt` | `-i, --input` | 輸入圖片（JPG／PNG） |
+| | `-o, --output` | 輸出圖片（必須是 `.png`） |
+| | `-p, --password` | 密碼（省略則互動輸入） |
+| | `--lossless` | 原臉改用 PNG 無損保存（可完全還原，資料較大） |
+| | `--block-size` | 馬賽克方塊大小（預設 max(16, 臉寬 ÷ 10)） |
+| | `--no-profile` | 不偵測側臉 |
+| | `--no-report` | 不輸出報告用圖 |
+| `decrypt` | `-i, --input` | 加密後的 PNG |
+| | `-o, --output` | 還原後的圖片（`.png`） |
+| | `-p, --password` | 密碼（省略則互動輸入） |
+| | `--original` | 原圖路徑（選用），印出每張臉的 PSNR |
+
+結束代碼：`0` 成功、`1` 發生錯誤（例如密碼錯誤；此時不會輸出任何檔案）。
+
 ---
 
-## 七、常見問題
+## 八、常見問題
 
 | 問題 | 解決方式 |
 |---|---|
@@ -370,13 +460,16 @@ python cli.py photo.jpg --region 570,505,280,50 --region 40,40,120,60
 | `module 'cv2' has no attribute 'CascadeClassifier'` 或「不含 Haar Cascade」 | 裝到 OpenCV 5。執行 `pip install "opencv-python>=4.8,<5"`。 |
 | `ModuleNotFoundError: No module named 'cv2'`（或 streamlit） | 虛擬環境沒有啟用，或套件尚未安裝。確認命令列前有 `(.venv)`，再執行 `pip install -r requirements.txt`。 |
 | `'streamlit' 不是內部或外部命令` | 同上，或改用 `python -m streamlit run app.py`。 |
+| `ModuleNotFoundError: No module named 'cryptography'` | 執行 `python -m pip install -r requirements.txt`。若網頁仍出現此錯誤，先按 Ctrl + C 停止，再用 `python -m streamlit run app.py` 重新啟動（Streamlit 只在啟動時載入套件）。 |
+| 不確定用的是哪個虛擬環境 | 執行 `python -c "import sys; print(sys.prefix)"`，應顯示本專案資料夾下的 `.venv`；不是的話先 `deactivate` 再重新啟用。 |
+| pytest 出現 `import file mismatch` | 專案資料夾裡多了一份重複的專案（例如解壓縮時多一層 `face_mosaic\`）。刪除重複的資料夾與 `__pycache__` 後再執行。 |
 | 沒有偵測到人臉 | 調低「人臉偵測嚴格度」、開啟「同時偵測側臉」，或用手動區域框選。 |
 | 非人臉的地方被打上馬賽克 | 在「排除誤判的人臉」中選擇該編號，或調高「人臉偵測嚴格度」。 |
 | 瀏覽器沒有自動開啟 | 手動前往 <http://localhost:8501>。 |
 
 ---
 
-## 八、專案結構與程式架構
+## 九、專案結構與程式架構
 
 ```
 face_mosaic/
@@ -385,12 +478,20 @@ face_mosaic/
 ├── ui/
 │   ├── mosaic_page.py      # 網頁：🙈 人臉馬賽克
 │   └── crypt_page.py       # 網頁：🔐 加密與還原
-├── cli.py                  # 命令列介面（馬賽克）
+├── cli.py                  # 命令列介面：人臉馬賽克
+├── crypt_cli.py            # 命令列介面：加密／還原
 ├── face_crypt/             # 加密與還原套件（AES-256-GCM + LSB 隱寫）
-├── crypt_cli.py            # 命令列介面（加密／還原）
+│   ├── aes.py              #   金鑰推導（PBKDF2）、AES-256-GCM 加解密
+│   ├── container.py        #   藏入資料的打包格式
+│   ├── stego.py            #   LSB 容量計算、嵌入、讀取
+│   ├── pipeline.py         #   整合流程：偵測 → 馬賽克 → 加密 → 藏入／讀出 → 解密 → 還原
+│   ├── report.py           #   報告用圖與 PSNR
+│   └── errors.py           #   例外類別
 ├── requirements.txt        # 套件清單
-├── docs/screenshot_ui.png  # 介面截圖
-└── tests/                # 單元測試（test_face_mosaic.py、test_face_crypt.py）
+├── docs/                   # 介面截圖（screenshot_ui.png、screenshot_crypt.png）
+└── tests/
+    ├── test_face_mosaic.py # 馬賽克功能的單元測試
+    └── test_face_crypt.py  # 加密與還原的單元測試
 ```
 
 採用**分層設計**：`ui/` 的網頁與 `cli.py`、`crypt_cli.py` 只負責與使用者互動，影像處理都呼叫 `face_mosaic.py`，加密與還原則呼叫 `face_crypt/`（它也重用 `face_mosaic.py` 的人臉偵測與馬賽克）。
@@ -431,6 +532,36 @@ print(res.face_count, res.faces, res.manual)
 save_image(res.image, "group_mosaic.png")
 ```
 
+### 加密與還原（`face_crypt/`）
+
+| 函式 | 功能 |
+|---|---|
+| `protect_image(image, password, lossless=False)` | 偵測人臉、打馬賽克、加密原臉並以 LSB 藏入，回傳 `ProtectResult` |
+| `restore_image(image, password)` | 讀出藏入的資料、驗證並解密，把原臉貼回，回傳 `RestoreResult` |
+| `encrypt(input, output, password)` / `decrypt(input, output, password)` | 讀檔 → 處理 → 存成 PNG（驗證失敗時不輸出檔案） |
+| `derive_key(password, salt)` | PBKDF2-HMAC-SHA256 推導 256-bit 金鑰 |
+| `aes_gcm_encrypt` / `aes_gcm_decrypt` | AES-256-GCM 加解密；驗證失敗丟出 `AuthenticationError` |
+| `embed_lsb` / `extract_lsb` / `lsb_capacity` | LSB 隱寫與容量計算 |
+
+```python
+from face_crypt import load_image, protect_image, restore_image, save_png
+
+image = load_image("group.jpg")
+res = protect_image(image, "my secret 2026")          # 加密
+save_png("group_encrypted.png", res.image)
+back = restore_image(load_image("group_encrypted.png"), "my secret 2026")  # 還原
+save_png("group_restored.png", back.image)
+```
+
+### 測試
+
+```bash
+python -m pytest -q
+```
+
+正常結果為 `33 passed, 1 skipped`。被略過的是「用真人照片跑完整加密／還原」的測試，
+設定環境變數 `FACE_CRYPT_TEST_IMAGE` 指向一張含正臉的照片後就會執行（cmd：`set FACE_CRYPT_TEST_IMAGE=C:\路徑\photo.jpg`）。
+
 ### 實作重點
 
 - **BGR／RGB**：OpenCV 讀入的圖片為 BGR。計算平均色前先明確轉成 RGB，處理後再轉回 BGR，避免色彩通道混淆。
@@ -438,11 +569,13 @@ save_image(res.image, "group_mosaic.png")
 - **邊界處理**：區域寬高不是方塊大小的倍數時，邊緣較小的 Block 也會處理；超出圖片的框會自動裁切。
 - **不修改原圖**：所有函式都回傳新圖片；指定區域以外的像素與原圖完全相同（有單元測試驗證）。
 - **例外處理**：格式不支援 → `UnsupportedFormatError`；檔案損毀、空檔 → `ImageLoadError`；
+  加密相關錯誤都繼承 `FaceCryptError`（`NoFaceError`、`CapacityError`、`NoHiddenDataError`、`AuthenticationError`）。
   介面會捕捉這些錯誤並顯示提示，不會直接當掉。
+- **加密先於藏入**：原臉先壓縮再加密（加密後的資料無法壓縮），LSB 嵌入一定是最後一步，之後不能再改動像素。
 
 ---
 
-## 九、隱私保護說明
+## 十、隱私保護說明
 
 ### 馬賽克可以被「還原」嗎？
 
@@ -450,6 +583,9 @@ save_image(res.image, "group_mosaic.png")
 網路上的「去馬賽克」AI 只是憑空生成一張看似合理的臉。
 真正的風險是**辨識**：深度學習模型可以把馬賽克臉和候選人照片比對，方塊越小（臉被切成越多格）越容易被認出。
 因此本程式預設使用「加強馬賽克」，並提供「純色遮蔽」作為最安全的選項。
+
+「🔐 加密與還原」產生的圖片則不同：原本的臉**仍然在圖片裡**，只是經過 AES-256-GCM 加密，
+沒有密碼無法取出。它的安全性取決於密碼強度，請使用夠長、不容易猜到的密碼。
 
 ### 各類敏感資訊的處理方式
 
@@ -460,16 +596,19 @@ save_image(res.image, "group_mosaic.png")
 | 漏偵測的人臉 | 手動遮蔽區域 |
 | 誤判為人臉的區域 | 排除誤判的人臉 |
 | EXIF（GPS、拍攝裝置等） | 輸出時重新編碼，自動移除 |
+| 需要日後還原的人臉 | 🔐 加密與還原（以密碼保護） |
 
 ### 使用時請注意
 
 - **漏偵測是最常見的外洩原因**：沒被框到的區域不會被處理，下載前務必對照框線檢查。
 - 高風險情境（例如證件、未成年人）請使用「純色遮蔽」。
 - 不要把原始圖片和處理後的圖片一起分享。
+- 還原後的圖片含有清楚的人臉，請和原圖一樣小心保管；`.gitignore` 已排除 `*_restored.png`、`*_encrypted.png`
+  與報告用圖，避免不小心上傳到 GitHub。
 
 ---
 
-## 十、已知限制
+## 十一、已知限制
 
 - **人臉偵測**使用 Haar Cascade（傳統方法，速度快、不需額外模型），但對嚴重側臉、低頭、遮擋、
   很小或光線很暗的臉可能偵測不到；背景複雜時可能誤判。可用偵測嚴格度、手動區域與排除誤判功能補救。
@@ -477,3 +616,8 @@ save_image(res.image, "group_mosaic.png")
   `detect_faces()`，其他程式不用修改。
 - **文字類敏感資訊**（身分證字號、電話、地址）目前無法自動偵測，需要 OCR 技術，請使用手動區域。
 - OpenCV 內建的車牌模型是以俄羅斯車牌訓練，台灣車牌效果差，因此未採用；車牌請使用手動區域。
+- **加密與還原**：
+  - LSB 隱寫無法抵抗任何有損處理（JPG、縮放、截圖、社群平台重新壓縮），只能以 PNG 原檔傳遞。
+  - 加密頁面目前只會自動偵測人臉，沒有手動區域與排除誤判功能。
+  - 圖片越小、臉越多（或使用無損模式），越可能出現容量不足。
+  - 舊版（混沌加密）產生的圖片與目前版本不相容。
