@@ -26,3 +26,7 @@ desktop.ini
 # face_crypt 報告圖（comparison.png 含未遮蔽的原圖）
 comparison.png
 cipher_analysis.png
+
+# 加密後與還原後的圖片（還原圖含清楚的人臉）
+*_encrypted.png
+*_restored.png

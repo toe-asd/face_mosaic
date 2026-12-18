@@ -1,8 +1,8 @@
 """
-ui/mosaic_page.py — 「人臉馬賽克」頁面（由 app.py 的導覽載入）。
+ui/mosaic_page.py — "Face Mosaic" page (loaded by app.py).
 
-執行方式（在專案根目錄）：
-    streamlit run app.py
+Detects faces, applies an irreversible mosaic, and lets the user add or
+exclude regions by hand. All image processing lives in face_mosaic.py.
 """
 
 import os
@@ -11,7 +11,6 @@ import streamlit as st
 
 from face_mosaic import (
     KIND_FACE,
-    KIND_LABELS,
     KIND_MANUAL,
     MAX_BLOCK_SIZE,
     MIN_BLOCK_SIZE,
@@ -20,6 +19,7 @@ from face_mosaic import (
     MODE_SOLID,
     SUPPORTED_EXTENSIONS,
     FaceMosaicError,
+    UnsupportedFormatError,
     detect_faces,
     draw_face_boxes,
     draw_grid,
@@ -30,22 +30,19 @@ from face_mosaic import (
 )
 
 MODE_LABELS = {
-    MODE_SECURE: "加強馬賽克（建議）",
-    MODE_MOSAIC: "標準馬賽克",
-    MODE_SOLID: "純色遮蔽（最安全）",
+    MODE_SECURE: "Secure mosaic (recommended)",
+    MODE_MOSAIC: "Standard mosaic",
+    MODE_SOLID: "Solid fill (safest)",
 }
-CANDIDATE_COLOR = (0, 200, 255)  # 尚未加入的候選框（橘黃色, BGR）
+CANDIDATE_COLOR = (0, 200, 255)  # region not yet added (orange, BGR)
 
-# --------------------------------------------------------------------------- #
-# Session State 初始化
-# --------------------------------------------------------------------------- #
 DEFAULTS = {
-    "uploader_key": 0,     # 改變此值即可清空 file_uploader 與手動區域表格（用於重設）
-    "result": None,        # 最近一次的 ProcessResult
+    "uploader_key": 0,     # bump to clear the uploader and manual regions
+    "result": None,
     "result_params": None,
     "result_file_id": None,
-    "detected_faces": [],  # 最近一次偵測到的所有人臉（含被排除的），用於編號與排除
-    "manual_regions": [],  # 使用者手動加入的遮蔽區域 [(x, y, w, h), ...]
+    "detected_faces": [],
+    "manual_regions": [],
 }
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
@@ -60,7 +57,6 @@ def clear_result() -> None:
 
 
 def reset_all() -> None:
-    """重設：清除結果、已上傳的圖片與手動區域。"""
     st.session_state.uploader_key += 1
     clear_result()
 
@@ -72,7 +68,6 @@ def cached_decode(data: bytes, filename: str):
 
 @st.cache_data(show_spinner=False)
 def cached_detect_faces(data: bytes, filename: str, min_neighbors: int, profile: bool):
-    """人臉偵測結果依「圖片內容 + 偵測參數」快取；只調整遮蔽參數時不必重新偵測。"""
     image = load_image_from_bytes(data, filename)
     return detect_faces(image, min_neighbors=min_neighbors, detect_profile=profile)
 
@@ -87,12 +82,7 @@ def remove_manual_region(index: int) -> None:
     st.session_state.manual_regions = regions
 
 
-def clear_manual_regions() -> None:
-    st.session_state.manual_regions = []
-
-
 def grid_step(img_w: int, img_h: int) -> int:
-    """依圖片大小挑選合適的格線間距。"""
     longest = max(img_w, img_h)
     for step in (50, 100, 200, 250, 500):
         if longest / step <= 12:
@@ -100,229 +90,170 @@ def grid_step(img_w: int, img_h: int) -> int:
     return 1000
 
 
+def error_text(exc: Exception) -> str:
+    if isinstance(exc, UnsupportedFormatError):
+        return "Unsupported file type. Please upload a JPG or PNG image."
+    return "Could not read this image. The file may be damaged or not a valid image."
+
+
 # --------------------------------------------------------------------------- #
-# 側邊欄：參數設定
+# Sidebar
 # --------------------------------------------------------------------------- #
 with st.sidebar:
-    st.header("⚙️ 參數設定")
+    st.header("⚙️ Settings")
     mode = st.radio(
-        "隱私保護模式", list(MODE_LABELS), format_func=MODE_LABELS.get,
-        help=(
-            "標準：固定 Block Size 的平均色馬賽克。\n\n"
-            "加強：依區域大小自動放大 Block、加入隨機雜訊、網格隨機位移，"
-            "降低被 AI 辨識或「去馬賽克」的風險。\n\n"
-            "純色：完全遮蓋，不保留任何資訊。"
-        ),
+        "Masking mode", list(MODE_LABELS), format_func=MODE_LABELS.get,
+        help="Secure: larger blocks on large faces, plus random noise and grid offset.\n\n"
+             "Standard: fixed block size.\n\nSolid fill: paints the region black.",
     )
-    block_size = st.slider(
-        "Mosaic Block Size（馬賽克方塊大小）",
-        min_value=MIN_BLOCK_SIZE, max_value=MAX_BLOCK_SIZE, value=15, step=1,
-        help="數值越大，方塊越大、細節越不明顯；數值越小，保留越多細節。",
-    )
-    max_blocks, noise = 6, 12
-    if mode == MODE_SECURE:
-        max_blocks = st.slider(
-            "每個區域最多切成幾格（長邊）", 3, 16, 6,
-            help="越少越安全。大的區域會自動使用更大的 Block，確保五官輪廓無法辨識。",
-        )
-        noise = st.slider(
-            "隨機雜訊強度", 0, 40, 12,
-            help="在每個 Block 的平均色加上隨機擾動，干擾以色塊比對身分。",
-        )
-
-    st.subheader("偵測項目")
-    padding_pct = st.slider(
-        "人臉範圍擴大（%）", 0, 50, 10, step=5,
-        help="Haar 偵測框通常只包含五官，適度擴大可一併遮住額頭、下巴與耳朵。",
-    )
-    min_neighbors = st.slider(
-        "人臉偵測嚴格度（minNeighbors）", 1, 15, 5,
-        help="越小越容易偵測到人臉（但可能誤判）；越大越嚴格（可能漏掉人臉）。",
-    )
-    detect_profile = st.checkbox("同時偵測側臉", value=True)
-    show_boxes = st.checkbox("在原圖上標示偵測框", value=True)
+    block_size = st.slider("Block size", MIN_BLOCK_SIZE, MAX_BLOCK_SIZE, 15,
+                           help="Larger blocks hide more detail.")
+    detect_profile = st.checkbox("Detect profile faces", value=True)
+    with st.expander("Advanced"):
+        padding_pct = st.slider("Expand face box (%)", 0, 50, 10, step=5,
+                                help="Also cover the forehead, chin and ears.")
+        min_neighbors = st.slider("Detection strictness", 1, 15, 5,
+                                  help="Lower finds more faces but may add false hits.")
     st.divider()
-    st.button("🔄 重設", on_click=reset_all, use_container_width=True,
-              help="清除目前結果、手動區域，並重新選擇圖片")
+    st.button("🔄 Reset", on_click=reset_all, use_container_width=True)
 
 # --------------------------------------------------------------------------- #
-# 主畫面：上傳
+# Upload
 # --------------------------------------------------------------------------- #
-st.title("🙈 Automatic Face Mosaic Generator")
-st.caption("自動偵測圖片中的人臉並套用馬賽克，也可手動框選其他敏感區域；"
-           "其餘區域保持原樣。")
+st.title("🙈 Face Mosaic")
+st.caption("Automatically detect faces and pixelate them. Everything else stays unchanged. "
+           "This mosaic cannot be undone.")
 
 uploaded = st.file_uploader(
-    "上傳圖片（JPG / JPEG / PNG）",
+    "Upload an image (JPG / PNG)",
     type=[e.lstrip(".") for e in SUPPORTED_EXTENSIONS],
     key=f"uploader_{st.session_state.uploader_key}",
 )
-
 if uploaded is None:
-    st.info("👆 請先上傳一張圖片。")
+    st.info("👆 Upload an image to get started.")
     st.stop()
 
 data = uploaded.getvalue()
 file_id = (uploaded.name, len(data), hash(data))
-
-# 換了新圖片 -> 清除舊結果
 if st.session_state.result_file_id not in (None, file_id):
     clear_result()
 
-# ---- 讀取圖片（處理格式不支援 / 檔案損毀） ----
 try:
     original = cached_decode(data, uploaded.name)
 except FaceMosaicError as exc:
-    st.error(f"❌ {exc}")
+    st.error(f"❌ {error_text(exc)}")
     st.stop()
 
 img_h, img_w = original.shape[:2]
-st.write(f"**檔名：** {uploaded.name}　**尺寸：** {img_w} × {img_h}（寬 × 高）")
+st.write(f"**File:** {uploaded.name} · **Size:** {img_w} × {img_h}")
 
 # --------------------------------------------------------------------------- #
-# 手動遮蔽區域 + 排除誤判
+# Manual regions and exclusions
 # --------------------------------------------------------------------------- #
-with st.expander("✏️ 手動遮蔽區域／排除誤判（車牌、文件、名牌、漏偵測的臉…）", expanded=False):
-    st.markdown(
-        "輸入要遮蔽區域的**左上角座標 (x, y)** 與 **寬度、高度**（像素），"
-        "右側預覽會即時以 **橘框** 顯示位置；確認後按「➕ 加入此區域」，就會變成 **紅框 (M)**。"
-        "可重複加入多個區域。"
-    )
+with st.expander("✏️ Manual regions (ID numbers, plates, missed faces) and exclusions"):
+    st.caption("Enter the top-left corner and size in pixels. The orange box shows the region; "
+               "click **Add region** to keep it (red box M).")
     c_form, c_preview = st.columns([2, 3])
     with c_form:
         k = st.session_state.uploader_key
-        r1c1, r1c2 = st.columns(2)
-        new_x = r1c1.number_input("x（左）", 0, img_w - 1, 0, step=5, key=f"mx_{k}")
-        new_y = r1c2.number_input("y（上）", 0, img_h - 1, 0, step=5, key=f"my_{k}")
-        r2c1, r2c2 = st.columns(2)
-        new_w = r2c1.number_input("寬度", 1, img_w, min(100, img_w), step=5, key=f"mw_{k}")
-        new_h = r2c2.number_input("高度", 1, img_h, min(100, img_h), step=5, key=f"mh_{k}")
+        r1, r2 = st.columns(2)
+        new_x = r1.number_input("x", 0, img_w - 1, 0, step=5, key=f"mx_{k}")
+        new_y = r2.number_input("y", 0, img_h - 1, 0, step=5, key=f"my_{k}")
+        r3, r4 = st.columns(2)
+        new_w = r3.number_input("Width", 1, img_w, min(100, img_w), step=5, key=f"mw_{k}")
+        new_h = r4.number_input("Height", 1, img_h, min(100, img_h), step=5, key=f"mh_{k}")
         candidate = (int(new_x), int(new_y), int(new_w), int(new_h))
-        st.button("➕ 加入此區域", on_click=add_manual_region, args=(candidate,),
+        st.button("➕ Add region", on_click=add_manual_region, args=(candidate,),
                   use_container_width=True)
 
         manual_regions = list(st.session_state.manual_regions)
-        if manual_regions:
-            st.markdown("**已加入的區域：**")
-            for i, (x, y, w, h) in enumerate(manual_regions):
-                c_txt, c_del = st.columns([5, 1])
-                c_txt.write(f"M{i + 1}：x={x}, y={y}, 寬={w}, 高={h}")
-                c_del.button("🗑️", key=f"del_{k}_{i}", on_click=remove_manual_region, args=(i,),
-                             help=f"刪除 M{i + 1}")
-            st.button("清除全部手動區域", on_click=clear_manual_regions)
-        show_grid = st.checkbox("顯示座標格線", value=True)
+        for i, (x, y, w, h) in enumerate(manual_regions):
+            c_txt, c_del = st.columns([5, 1])
+            c_txt.write(f"M{i + 1}: x={x}, y={y}, w={w}, h={h}")
+            c_del.button("🗑️", key=f"del_{k}_{i}", on_click=remove_manual_region, args=(i,))
 
-        st.divider()
         detected = st.session_state.detected_faces
         excluded = []
         if detected:
             excluded = st.multiselect(
-                "排除誤判的人臉（不遮蔽）",
+                "Exclude false detections",
                 options=list(range(1, len(detected) + 1)),
                 format_func=lambda i: f"F{i}",
                 key=f"exclude_{k}_{min_neighbors}_{detect_profile}",
-                help="對照原圖上的綠框編號；被排除的框不會套用馬賽克。",
             )
-        else:
-            st.caption("執行一次偵測後，可在這裡排除被誤判成人臉的區域。")
 
     with c_preview:
-        preview_manual = draw_grid(original, grid_step(img_w, img_h)) if show_grid else original
-        preview_manual = draw_regions(preview_manual, {KIND_MANUAL: manual_regions})
-        preview_manual = draw_face_boxes(preview_manual, [candidate], CANDIDATE_COLOR, prefix="new")
-        st.image(preview_manual, channels="BGR", use_container_width=True)
+        preview = draw_grid(original, grid_step(img_w, img_h))
+        preview = draw_regions(preview, {KIND_MANUAL: manual_regions})
+        preview = draw_face_boxes(preview, [candidate], CANDIDATE_COLOR, prefix="new")
+        st.image(preview, channels="BGR", use_container_width=True)
 
 # --------------------------------------------------------------------------- #
-# 處理
+# Process
 # --------------------------------------------------------------------------- #
-params = (mode, block_size, max_blocks, noise, padding_pct, min_neighbors, detect_profile,
+params = (mode, block_size, padding_pct, min_neighbors, detect_profile,
           tuple(manual_regions), tuple(excluded))
 
-if st.button("✨ 偵測並套用馬賽克", type="primary"):
+if st.button("✨ Detect and apply mosaic", type="primary"):
     try:
-        with st.spinner("正在偵測並處理中…"):
+        with st.spinner("Detecting faces…"):
             all_faces = cached_detect_faces(data, uploaded.name, min_neighbors, detect_profile)
             faces = [f for i, f in enumerate(all_faces, start=1) if i not in excluded]
             st.session_state.result = process_image(
                 original, block_size, padding=padding_pct / 100, faces=faces,
-                mode=mode, max_blocks=max_blocks, noise=noise, manual_regions=manual_regions,
+                mode=mode, manual_regions=manual_regions,
             )
             st.session_state.detected_faces = all_faces
             st.session_state.result_params = params
             st.session_state.result_file_id = file_id
-    except FaceMosaicError as exc:
-        st.error(f"❌ 處理失敗：{exc}")
+    except FaceMosaicError:
+        st.error("❌ Processing failed. Please try another image.")
     else:
-        # 上方的「排除誤判」區塊在本次執行時已先畫好；重新執行一次讓它顯示最新的偵測編號
         st.rerun()
 
 result = st.session_state.result
 
-# ---- 並排顯示：原圖 / 結果 ----
 col_left, col_right = st.columns(2)
 with col_left:
-    st.subheader("原始圖片")
-    preview = original
-    if result is not None and show_boxes:
-        preview = draw_regions(original, {
-            KIND_FACE: st.session_state.detected_faces,
-            KIND_MANUAL: result.manual,
-        })
-        st.caption("🟩 F = 人臉　🟥 M = 手動區域")
-    st.image(preview, channels="BGR", use_container_width=True)
-
+    st.subheader("Original")
+    shown = original
+    if result is not None:
+        shown = draw_regions(original, {KIND_FACE: st.session_state.detected_faces,
+                                        KIND_MANUAL: result.manual})
+        st.caption("🟩 F = face · 🟥 M = manual region")
+    st.image(shown, channels="BGR", use_container_width=True)
 with col_right:
-    st.subheader("處理結果")
+    st.subheader("Result")
     if result is None:
-        st.info("按下「偵測並套用馬賽克」以產生結果。")
+        st.info("Click **Detect and apply mosaic** to see the result.")
     else:
         st.image(result.image, channels="BGR", use_container_width=True)
 
 if result is None:
     st.stop()
 
-# ---- 結果摘要與提示 ----
-n_faces, n_manual = result.face_count, len(result.manual)
-n_excluded = len(st.session_state.detected_faces) - n_faces
-
-if not st.session_state.detected_faces:
-    st.warning(
-        "⚠️ 沒有偵測到任何人臉。可以嘗試：調低「人臉偵測嚴格度」、開啟「同時偵測側臉」，"
-        "或在「手動遮蔽區域」中自行框選。"
-    )
-
 if not result.regions:
-    st.warning("⚠️ 沒有任何需要遮蔽的區域，圖片未做任何修改。")
+    st.warning("⚠️ No faces found. Try lowering detection strictness, or add a manual region.")
 else:
-    parts = [f"人臉 {n_faces} 處"]
-    if n_manual:
-        parts.append(f"手動區域 {n_manual} 處")
-    extra = f"（已排除 {n_excluded} 個誤判）" if n_excluded else ""
-    st.success(f"✅ 已以「{MODE_LABELS[result.mode]}」遮蔽：{'、'.join(parts)}{extra}。")
-    with st.expander("查看所有遮蔽區域"):
-        st.table([{"種類": KIND_LABELS[r.kind], "x": r.bbox[0], "y": r.bbox[1],
-                   "width": r.bbox[2], "height": r.bbox[3],
-                   "實際 Block Size": (r.block_size if r.block_size else "純色")}
-                  for r in result.regions])
-
-st.caption("🔍 請對照左圖的框線，確認所有人臉與敏感資訊都有被涵蓋；"
-           "自動偵測無法辨識文字、車牌、證件等內容，這些請用「手動遮蔽區域」補上。")
+    parts = [f"{result.face_count} face(s)"]
+    if result.manual:
+        parts.append(f"{len(result.manual)} manual region(s)")
+    st.success(f"✅ Masked {' and '.join(parts)} ({MODE_LABELS[result.mode].split(' (')[0].lower()}).")
 
 if st.session_state.result_params != params:
-    st.info("ℹ️ 參數已變更，請再按一次「偵測並套用馬賽克」以更新預覽。")
+    st.info("ℹ️ Settings changed. Click **Detect and apply mosaic** again to update.")
 
-# ---- 下載 ----
-st.subheader("下載結果")
+# --------------------------------------------------------------------------- #
+# Download
+# --------------------------------------------------------------------------- #
 c1, c2 = st.columns([1, 3])
-with c1:
-    out_fmt = st.radio("輸出格式", ["PNG", "JPG"], horizontal=True)
-with c2:
-    stem = os.path.splitext(uploaded.name)[0]
-    ext = "png" if out_fmt == "PNG" else "jpg"
-    st.download_button(
-        f"⬇️ 下載 {out_fmt}",
-        data=encode_image(result.image, out_fmt),
-        file_name=f"{stem}_mosaic.{ext}",
-        mime=f"image/{'png' if ext == 'png' else 'jpeg'}",
-        type="primary",
-    )
+out_fmt = c1.radio("Format", ["PNG", "JPG"], horizontal=True)
+stem = os.path.splitext(uploaded.name)[0]
+ext = out_fmt.lower()
+c2.download_button(
+    f"⬇️ Download {out_fmt}",
+    data=encode_image(result.image, out_fmt),
+    file_name=f"{stem}_mosaic.{ext}",
+    mime=f"image/{'png' if ext == 'png' else 'jpeg'}",
+    type="primary",
+)

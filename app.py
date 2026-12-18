@@ -1,12 +1,12 @@
 """
-app.py — Automatic Face Mosaic Generator 的網頁使用者介面（Streamlit）入口。
+app.py — web interface (Streamlit) for the Automatic Face Mosaic Generator.
 
-執行方式：
+Run:
     streamlit run app.py
 
-左側導覽有兩個頁面：
-  🙈 人臉馬賽克   ui/mosaic_page.py（不可逆的隱私遮蔽）
-  🔐 加密與還原   ui/crypt_page.py （混沌加密 + LSB 隱寫，可用密碼還原；教學示範）
+Two pages in the sidebar:
+  1. Face Mosaic       ui/mosaic_page.py  (irreversible mosaic)
+  2. Encrypted Mosaic  ui/crypt_page.py   (AES-256-GCM + LSB, restorable with a password)
 """
 
 import streamlit as st
@@ -14,7 +14,7 @@ import streamlit as st
 st.set_page_config(page_title="Automatic Face Mosaic Generator", page_icon="🙈", layout="wide")
 
 page = st.navigation([
-    st.Page("ui/mosaic_page.py", title="人臉馬賽克", icon="🙈", default=True),
-    st.Page("ui/crypt_page.py", title="加密與還原", icon="🔐"),
+    st.Page("ui/mosaic_page.py", title="Face Mosaic", icon="🙈", default=True),
+    st.Page("ui/crypt_page.py", title="Encrypted Mosaic", icon="🔐"),
 ])
 page.run()
